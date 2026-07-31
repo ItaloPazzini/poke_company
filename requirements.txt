@@ -1,1 +1,4 @@
-kaggle-environments==1.30.1
+# kaggle-environments requires Python <= 3.12 (pygame dependency)
+# Install manually after downloading the official SDK from the competition page:
+#   pip install kaggle-environments==1.30.1
+kaggle>=2.0.0
