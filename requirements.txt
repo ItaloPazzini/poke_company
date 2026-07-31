@@ -1,4 +1,9 @@
-# kaggle-environments requires Python <= 3.12 (pygame dependency)
-# Install manually after downloading the official SDK from the competition page:
+# Runtime dependencies for local development.
+# The cg/ engine binaries are downloaded directly from the competition page.
+#
+# NOTE: kaggle-environments requires Python <= 3.12 (pygame dependency).
+# If you need local simulation, install it in a Python 3.12 environment:
 #   pip install kaggle-environments==1.30.1
+#
+# For Kaggle CLI only (dataset/submission management):
 kaggle>=2.0.0

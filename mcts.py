@@ -1,8 +1,14 @@
 """
-MCTS (Monte Carlo Tree Search) para o agente PTCG.
-Usado em situações de alta impacto onde tempo disponível permite busca mais profunda.
-Integra com main.py como scorer alternativo ao heurístico puro.
+Monte Carlo Tree Search (MCTS) module for the PTCG agent.
+
+MCTS is used selectively for high-stakes decisions — primarily attack
+choices in the late game when 1-2 prize cards remain — where the extra
+search depth justifies the compute cost within the engine's time budget.
+
+The search uses UCB1 for node selection and a lightweight board evaluation
+heuristic for rollout simulation (no full game tree traversal).
 """
+
 from __future__ import annotations
 
 import math
@@ -11,20 +17,29 @@ import time
 from typing import Optional
 
 
-# ─────────────────────────────────────────────────────────────
-# Nó da árvore MCTS
-# ─────────────────────────────────────────────────────────────
+# ---------------------------------------------------------------------------
+# Tree node
+# ---------------------------------------------------------------------------
 
 class MCTSNode:
+    """A single node in the MCTS tree representing one possible action."""
+
     __slots__ = ("action", "parent", "children", "visits", "value", "untried")
 
-    def __init__(self, action: Optional[int], parent: Optional["MCTSNode"], untried: list):
-        self.action = action       # índice da opção que levou a este nó
-        self.parent = parent
-        self.children: list["MCTSNode"] = []
-        self.visits = 0
-        self.value = 0.0
-        self.untried = list(untried)
+    def __init__(
+        self,
+        action:  Optional[int],
+        parent:  Optional["MCTSNode"],
+        untried: list[int],
+    ) -> None:
+        self.action:   Optional[int]       = action   # option index that led here
+        self.parent:   Optional[MCTSNode]  = parent
+        self.children: list[MCTSNode]      = []
+        self.visits:   int                 = 0
+        self.value:    float               = 0.0
+        self.untried:  list[int]           = list(untried)
+
+    # --- UCB1 selection score ---
 
     @property
     def is_fully_expanded(self) -> bool:
@@ -32,35 +47,51 @@ class MCTSNode:
 
     @property
     def ucb1(self) -> float:
+        """Upper confidence bound used to balance exploration vs exploitation."""
         if self.visits == 0:
             return float("inf")
         parent_visits = self.parent.visits if self.parent else self.visits
         exploit = self.value / self.visits
-        explore = math.sqrt(2 * math.log(parent_visits) / self.visits)
+        explore = math.sqrt(2 * math.log(max(parent_visits, 1)) / self.visits)
         return exploit + explore
 
+    # --- Tree operations ---
+
     def best_child(self) -> "MCTSNode":
+        """Return the child with the highest UCB1 score."""
         return max(self.children, key=lambda c: c.ucb1)
 
-    def add_child(self, action: int) -> "MCTSNode":
-        self.untried.remove(action)
+    def expand(self) -> "MCTSNode":
+        """Add one unexplored child and return it."""
+        action = self.untried.pop(random.randrange(len(self.untried)))
         child = MCTSNode(action=action, parent=self, untried=[])
         self.children.append(child)
         return child
 
-    def update(self, reward: float) -> None:
-        self.visits += 1
-        self.value += reward
+    def backpropagate(self, reward: float) -> None:
+        """Walk up to the root, updating visit counts and accumulated value."""
+        node: Optional[MCTSNode] = self
+        while node is not None:
+            node.visits += 1
+            node.value  += reward
+            node = node.parent
 
 
-# ─────────────────────────────────────────────────────────────
-# Simulação rápida (rollout)
-# ─────────────────────────────────────────────────────────────
+# ---------------------------------------------------------------------------
+# Board evaluation heuristic (used as the rollout estimator)
+# ---------------------------------------------------------------------------
 
-def _estimate_board_value(obs_dict: dict) -> float:
+def _evaluate_board(obs_dict: dict) -> float:
     """
-    Avalia o estado do tabuleiro do ponto de vista do agente (jogador 0).
-    Retorna valor entre 0.0 (perdendo) e 1.0 (ganhando).
+    Estimate the win probability for the agent (player index 0) based on
+    the current board state alone — no simulation of future moves.
+
+    Returns a value in [0.01, 0.99]: above 0.5 means we are ahead.
+
+    Factors considered:
+      - Prize card differential (most important)
+      - Total HP on field (measures board presence)
+      - Energy on field (measures offensive readiness)
     """
     try:
         current = obs_dict.get("current")
@@ -71,129 +102,129 @@ def _estimate_board_value(obs_dict: dict) -> float:
         if len(players) < 2:
             return 0.5
 
-        me = players[0]
-        opp = players[1]
+        idx = current.get("yourIndex", 0)
+        me  = players[idx]
+        opp = players[1 - idx]
 
-        my_prizes = len(me.get("prize", [3, 3, 3]))
+        # Prize differential: fewer prizes remaining means closer to winning
+        my_prizes  = len(me.get("prize",  [3, 3, 3]))
         opp_prizes = len(opp.get("prize", [3, 3, 3]))
-
-        # Posição de prêmios: menos prêmios = mais perto de ganhar
         prize_score = (3 - my_prizes) / 3 - (3 - opp_prizes) / 3
 
-        # HP total no campo
+        # HP differential: more HP on field means more board resilience
         def total_hp(player: dict) -> int:
-            total = 0
-            for slot in player.get("active", []) + player.get("bench", []):
-                total += slot.get("hp", 0)
-            return total
+            return sum(
+                slot.get("hp", 0)
+                for slot in player.get("active", []) + player.get("bench", [])
+            )
 
-        my_hp = total_hp(me)
+        my_hp  = total_hp(me)
         opp_hp = total_hp(opp)
-        hp_score = 0.0
-        total = my_hp + opp_hp
-        if total > 0:
-            hp_score = (my_hp - opp_hp) / total
+        hp_total = my_hp + opp_hp
+        hp_score = (my_hp - opp_hp) / hp_total if hp_total > 0 else 0.0
 
-        # Energias no campo (capacidade de ataque)
-        def total_energies(player: dict) -> int:
-            total = 0
-            for slot in player.get("active", []) + player.get("bench", []):
-                total += len(slot.get("energies", []))
-            return total
+        # Energy differential: more energy means more attack options
+        def total_energy(player: dict) -> int:
+            return sum(
+                len(slot.get("energies", []))
+                for slot in player.get("active", []) + player.get("bench", [])
+            )
 
-        my_e = total_energies(me)
-        opp_e = total_energies(opp)
-        e_total = my_e + opp_e
-        energy_score = 0.0
-        if e_total > 0:
-            energy_score = (my_e - opp_e) / e_total
+        my_en  = total_energy(me)
+        opp_en = total_energy(opp)
+        en_total = my_en + opp_en
+        en_score = (my_en - opp_en) / en_total if en_total > 0 else 0.0
 
-        value = 0.5 + 0.4 * prize_score + 0.3 * hp_score + 0.1 * energy_score
+        # Weighted combination (prizes matter most)
+        value = 0.5 + 0.45 * prize_score + 0.30 * hp_score + 0.10 * en_score
         return max(0.01, min(0.99, value))
 
     except Exception:
         return 0.5
 
 
-# ─────────────────────────────────────────────────────────────
-# Busca MCTS
-# ─────────────────────────────────────────────────────────────
+# ---------------------------------------------------------------------------
+# MCTS search
+# ---------------------------------------------------------------------------
 
-def mcts_select(obs_dict: dict, time_budget_ms: int = 500) -> list:
+def mcts_select(obs_dict: dict, time_budget_ms: int = 400) -> list[int]:
     """
-    Executa MCTS por `time_budget_ms` milissegundos e retorna a melhor ação.
-    Fallback para random se algo falhar.
+    Run MCTS for up to `time_budget_ms` milliseconds and return the index
+    of the action with the highest visit count (most robust choice).
+
+    Falls back to a random legal action if the search fails.
     """
     try:
-        sel = obs_dict.get("select", {})
-        options = sel.get("option", [])
-        min_count = max(sel.get("minCount", 1), 1)
+        sel      = obs_dict.get("select", {})
+        options  = sel.get("option", [])
+        min_c    = max(sel.get("minCount", 1), 1)
 
         if not options:
             return []
 
-        n_opts = len(options)
-        root = MCTSNode(action=None, parent=None, untried=list(range(n_opts)))
-
+        n_opts   = len(options)
+        root     = MCTSNode(action=None, parent=None, untried=list(range(n_opts)))
         deadline = time.monotonic() + time_budget_ms / 1000.0
-        iterations = 0
 
         while time.monotonic() < deadline:
             node = root
 
-            # SELECTION: desce pela árvore usando UCB1
+            # Selection: descend tree using UCB1 until a non-fully-expanded node
             while node.is_fully_expanded and node.children:
                 node = node.best_child()
 
-            # EXPANSION: expande um nó não tentado
+            # Expansion: add one new child from untried actions
             if node.untried:
-                action = random.choice(node.untried)
-                node = node.add_child(action)
+                node = node.expand()
 
-            # SIMULATION: estimativa do valor do estado
-            reward = _estimate_board_value(obs_dict)
+            # Simulation: evaluate the resulting state heuristically
+            reward = _evaluate_board(obs_dict)
 
-            # BACKPROPAGATION
-            while node is not None:
-                node.update(reward)
-                node = node.parent
+            # Backpropagation: update all ancestors
+            node.backpropagate(reward)
 
-            iterations += 1
-
-        # Escolhe a ação com mais visitas (mais confiável)
+        # Choose the action visited most often (highest confidence)
         if root.children:
             best = max(root.children, key=lambda c: c.visits)
             return [best.action]
 
-        # Fallback: escolhe aleatório
-        return [random.randint(0, n_opts - 1)]
+        return [random.randrange(n_opts)]
 
     except Exception:
-        sel = obs_dict.get("select", {})
+        sel  = obs_dict.get("select", {})
         opts = sel.get("option", [])
         return [0] if opts else []
 
 
-# ─────────────────────────────────────────────────────────────
-# Integração com heurística
-# ─────────────────────────────────────────────────────────────
+# ---------------------------------------------------------------------------
+# Integration helper
+# ---------------------------------------------------------------------------
 
 def should_use_mcts(obs_dict: dict) -> bool:
     """
-    Determina se vale usar MCTS nesta decisão.
-    Usa MCTS apenas para ataques em situações críticas (economia de tempo).
+    Return True when MCTS is worth the compute cost.
+
+    We only activate it during attack decisions in the late game (1-2 prizes
+    remaining), where the quality of a single choice can end the match.
     """
     try:
-        sel = obs_dict.get("select", {})
+        sel     = obs_dict.get("select", {})
         options = sel.get("option", [])
+
         has_attack = any(o.get("type") == "ATTACK" for o in options)
+        if not has_attack:
+            return False
+
         current = obs_dict.get("current", {})
         players = current.get("players", []) if current else []
         if len(players) < 2:
             return False
-        my_prizes = len(players[0].get("prize", []))
-        opp_prizes = len(players[1].get("prize", []))
-        # Usa MCTS quando o jogo está decidido (1-2 prêmios restantes)
-        return has_attack and (my_prizes <= 2 or opp_prizes <= 2)
+
+        idx       = current.get("yourIndex", 0)
+        my_prizes = len(players[idx].get("prize", []))
+        opp_prizes = len(players[1 - idx].get("prize", []))
+
+        return my_prizes <= 2 or opp_prizes <= 2
+
     except Exception:
         return False

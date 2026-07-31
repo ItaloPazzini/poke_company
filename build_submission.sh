@@ -1,55 +1,44 @@
 #!/usr/bin/env bash
-# Empacota o agente para submissão no Kaggle PTCG AI Battle Challenge.
+# Build the submission archive for the PTCG AI Battle Challenge.
 #
-# Uso:
-#   CG_LIB_PATH=/caminho/para/cg bash build_submission.sh
+# Usage:
+#   bash build_submission.sh
 #
-# O arquivo submission.tar.gz resultante contém:
-#   main.py, deck.csv, cg/ (engine oficial)
+# The script expects the official cg/ engine directory to be present
+# in the project root (downloaded from the competition page on Kaggle).
+# The resulting submission.tar.gz contains:
+#   main.py, deck.csv, mcts.py, cg/
 
 set -euo pipefail
 
-AGENT_DIR="$(cd "$(dirname "$0")" && pwd)"
-OUT_FILE="${AGENT_DIR}/submission.tar.gz"
-CG_LIB_PATH="${CG_LIB_PATH:-${AGENT_DIR}/cg}"
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+OUT="${ROOT}/submission.tar.gz"
 
 echo "=== PTCG Agent — Build Submission ==="
-echo "  Agent dir : ${AGENT_DIR}"
-echo "  CG engine : ${CG_LIB_PATH}"
-echo "  Output    : ${OUT_FILE}"
-echo ""
 
-# Verifica se os arquivos obrigatórios existem
-for f in "${AGENT_DIR}/main.py" "${AGENT_DIR}/deck.csv"; do
-    if [[ ! -f "$f" ]]; then
-        echo "ERRO: arquivo obrigatório não encontrado: $f"
-        exit 1
-    fi
+# Validate required files
+for f in "${ROOT}/main.py" "${ROOT}/deck.csv"; do
+    [[ -f "$f" ]] || { echo "ERROR: missing required file: $f"; exit 1; }
 done
 
-# Verifica se o engine cg existe
-if [[ ! -d "${CG_LIB_PATH}" ]]; then
-    echo "AVISO: pasta cg/ não encontrada em ${CG_LIB_PATH}"
-    echo "       Baixe o SDK oficial do Kaggle e coloque em ./cg/"
-    echo "       https://www.kaggle.com/competitions/pokemon-tcg-ai-battle"
+if [[ ! -d "${ROOT}/cg" ]]; then
+    echo "ERROR: cg/ engine directory not found."
     echo ""
-    echo "       Criando submission SEM o engine (não funciona no Kaggle)..."
-    tar -czf "${OUT_FILE}" -C "${AGENT_DIR}" main.py deck.csv mcts.py
-else
-    CG_PARENT="$(dirname "${CG_LIB_PATH}")"
-    CG_NAME="$(basename "${CG_LIB_PATH}")"
-    tar -czf "${OUT_FILE}" \
-        -C "${AGENT_DIR}" main.py deck.csv mcts.py \
-        -C "${CG_PARENT}" "${CG_NAME}"
+    echo "Download it from the competition page:"
+    echo "  https://www.kaggle.com/competitions/pokemon-tcg-ai-battle"
+    echo ""
+    echo "Accept the competition rules, then run:"
+    echo "  kaggle competitions download -f 'sample_submission/sample_submission/cg/__init__.py' -p . pokemon-tcg-ai-battle"
+    echo "  (repeat for each file inside cg/)"
+    exit 1
 fi
 
-SIZE=$(du -sh "${OUT_FILE}" | cut -f1)
-echo "  Submission criada: ${OUT_FILE} (${SIZE})"
+tar -czf "${OUT}" \
+    -C "${ROOT}" main.py deck.csv mcts.py \
+    -C "${ROOT}" cg
+
+SIZE=$(du -sh "${OUT}" | cut -f1)
+echo "Created: ${OUT} (${SIZE})"
 echo ""
-echo "  Próximos passos:"
-echo "  1. Faça login no Kaggle"
-echo "  2. Acesse: https://www.kaggle.com/competitions/pokemon-tcg-ai-battle"
-echo "  3. Vá em 'Submit Prediction' e envie o arquivo submission.tar.gz"
-echo "  4. Limite: 5 submissões/dia | 2 mais recentes são pontuadas"
-echo ""
-echo "=== Build concluído com sucesso! ==="
+echo "Submit at: https://www.kaggle.com/competitions/pokemon-tcg-ai-battle"
+echo "Limit: 5 submissions/day. Only your 2 most recent are scored."
